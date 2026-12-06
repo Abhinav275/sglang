@@ -218,3 +218,48 @@ def test_fused_qk_norm_rope(
         rtol=5e-2,
         atol=1e-1,
     )
+
+
+def _fused_qk_norm_rope_args(qkv, head_dim=128):
+    num_tokens = qkv.shape[0]
+    weight = torch.ones(head_dim, dtype=torch.bfloat16, device="cuda")
+    position_ids = torch.arange(num_tokens, dtype=torch.int32, device="cuda")
+    return (
+        qkv,
+        4,
+        1,
+        1,
+        head_dim,
+        1e-6,
+        weight,
+        weight,
+        10000.0,
+        True,
+        position_ids,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        head_dim,
+    )
+
+
+@pytest.mark.skipif(not _is_cuda, reason="Skipping CUDA/ROCm only tests.")
+def test_fused_qk_norm_rope_empty_batch():
+    qkv = torch.empty(0, 6 * 128, dtype=torch.bfloat16, device="cuda")
+    sgl_fused_qk_norm_rope(*_fused_qk_norm_rope_args(qkv))
+    # An invalid launch would surface on the next CUDA operation.
+    torch.cuda.synchronize()
+    assert (torch.ones(1, device="cuda") + 1).item() == 2
+
+
+@pytest.mark.skipif(not _is_cuda, reason="Skipping CUDA/ROCm only tests.")
+@pytest.mark.parametrize("head_dim, align_bytes", [(64, 4), (128, 8)])
+def test_fused_qk_norm_rope_rejects_unaligned_view(head_dim, align_bytes):
+    numel = 2 * 6 * head_dim
+    # A contiguous view that starts 2 bytes into its allocation.
+    qkv = torch.randn(numel + 1, dtype=torch.bfloat16, device="cuda")[1:]
+    qkv = qkv.view(2, 6 * head_dim)
+    with pytest.raises(RuntimeError, match=f"qkv must be {align_bytes}-byte aligned"):
+        sgl_fused_qk_norm_rope(*_fused_qk_norm_rope_args(qkv, head_dim))
+    torch.cuda.synchronize()
