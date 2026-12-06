@@ -200,6 +200,31 @@ def test_gemma_fused_add_rmsnorm(batch_size, hidden_size, dtype):
     torch.testing.assert_close(residual_fused, residual_native, rtol=1e-3, atol=1e-3)
 
 
+def test_fused_add_rmsnorm_empty_batch():
+    x = torch.empty(0, 128, device="cuda", dtype=torch.float32)
+    residual = torch.empty_like(x)
+    w = torch.ones(128, device="cuda", dtype=torch.float32)
+    sgl_kernel.fused_add_rmsnorm(x, residual, w)
+    # An invalid launch would surface on the next CUDA operation.
+    torch.cuda.synchronize()
+    assert (torch.ones(1, device="cuda") + 1).item() == 2
+
+
+@pytest.mark.parametrize("name", ["input", "residual", "weight"])
+def test_fused_add_rmsnorm_rejects_unaligned_view(name):
+    args = {
+        "input": torch.randn(4, 128, device="cuda"),
+        "residual": torch.randn(4, 128, device="cuda"),
+        "weight": torch.ones(128, device="cuda"),
+    }
+    numel = args[name].numel()
+    # A contiguous view that starts 4 bytes into its allocation.
+    args[name] = torch.zeros(numel + 1, device="cuda")[1:].view_as(args[name])
+    with pytest.raises(RuntimeError, match=f"{name} must be 16-byte aligned"):
+        sgl_kernel.fused_add_rmsnorm(args["input"], args["residual"], args["weight"])
+    torch.cuda.synchronize()
+
+
 def test_bench_rmsnorm_verify_reports_match():
     """`bench_rmsnorm.py --verify_only` must report a pass when the implementations agree."""
     bench_path = Path(__file__).parents[1] / "benchmark" / "bench_rmsnorm.py"

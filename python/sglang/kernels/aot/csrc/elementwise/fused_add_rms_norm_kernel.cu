@@ -15,7 +15,9 @@ limitations under the License.
 
 #include <ATen/cuda/CUDAContext.h>
 
+#include <cstdint>
 #include <flashinfer/norm.cuh>
+#include <numeric>
 
 #include "utils.h"
 
@@ -37,6 +39,25 @@ void sgl_fused_add_rmsnorm(
   CHECK_EQ(input.size(1), weight.size(0));
   unsigned int batch_size = input.size(0);
   unsigned int hidden_size = input.size(1);
+  // An empty grid is an invalid launch configuration.
+  if (batch_size == 0 || hidden_size == 0) {
+    return;
+  }
+
+  // The kernel loads and stores 16-byte vectors, or fewer when hidden_size is not a multiple of one.
+  const size_t align_bytes = std::gcd<size_t>(16, static_cast<size_t>(hidden_size) * input.element_size());
+  TORCH_CHECK(
+      reinterpret_cast<uintptr_t>(input.data_ptr()) % align_bytes == 0, "input must be ", align_bytes, "-byte aligned");
+  TORCH_CHECK(
+      reinterpret_cast<uintptr_t>(residual.data_ptr()) % align_bytes == 0,
+      "residual must be ",
+      align_bytes,
+      "-byte aligned");
+  TORCH_CHECK(
+      reinterpret_cast<uintptr_t>(weight.data_ptr()) % align_bytes == 0,
+      "weight must be ",
+      align_bytes,
+      "-byte aligned");
 
   cudaStream_t torch_current_stream = at::cuda::getCurrentCUDAStream();
   // support float16, bfloat16 and float32
